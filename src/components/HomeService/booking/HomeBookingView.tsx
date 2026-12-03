@@ -22,6 +22,7 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { InviteCard, type InviteCardData } from "@/components/Referral/InviteCard";
 import { formatBDT } from "@/lib/money";
 import { gatewayRefLabel, providerLabel, type ProviderId } from "@/lib/payment-providers";
 import { TONE_CLASSES, toneOf } from "@/lib/status-tone";
@@ -43,6 +44,7 @@ import { CancelDialog, RescheduleDialog } from "./ManageDialogs";
 import { DisclaimerBox, PaymentCountdown } from "./Disclaimer";
 import { homeErrorMessage } from "./errors";
 import { dayText, timeText } from "./format";
+import { PromoLine } from "@/components/Referral/RewardLine";
 import { GatewayRedirectOverlay, PayPanel, useHomePay } from "./PayPanel";
 
 const STATUS_STEPS: { status: HomeBookingStatus; label: string }[] = [
@@ -144,6 +146,7 @@ export default function HomeBookingView({
   retryMethod,
   embedded = false,
   ask = null,
+  invite = null,
 }: {
   initial: HomeBooking;
   methods: PaymentMethodOption[];
@@ -155,6 +158,8 @@ export default function HomeBookingView({
   embedded?: boolean;
   /** From an email's link: go straight to the review or the appeal. */
   ask?: "review" | "appeal" | null;
+  /** "Enjoyed booking?", shown while the visit is CONFIRMED (`inviteCardFor`: customers, program on). */
+  invite?: InviteCardData | null;
 }) {
   const [b, setB] = useState(initial);
   const [checkingPayment, setCheckingPayment] = useState(
@@ -319,6 +324,8 @@ export default function HomeBookingView({
               title="Pay the advance to confirm"
               amountMinor={b.advanceMinor}
               balanceMinor={b.balanceMinor}
+              promoMinor={b.promoDiscountMinor ?? 0}
+              promoLabel={b.promoLabel}
               methods={methods}
               initialMethod={retryMethod ?? (via ? (via.toUpperCase() as ProviderId) : null)}
               pending={paying}
@@ -477,6 +484,8 @@ export default function HomeBookingView({
         </>
       )}
 
+      {invite && b.status === "CONFIRMED" && <InviteCard {...invite} />}
+
       <VisitAftercare
         booking={b}
         ask={ask}
@@ -540,6 +549,7 @@ export default function HomeBookingView({
               <dd className="tabular-nums">{formatBDT(it.priceMinor)}</dd>
             </div>
           ))}
+          <PromoLine label={b.promoLabel} discountMinor={b.promoDiscountMinor ?? 0} />
           {b.travelFeeMinor > 0 && (
             <div className="flex justify-between gap-3">
               <dt className="text-muted-foreground">Travel fee</dt>

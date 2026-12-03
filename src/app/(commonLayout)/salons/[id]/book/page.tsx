@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { redirect, RedirectType } from "next/navigation";
 import { AlertTriangle } from "lucide-react";
 
 import BookingSummary from "@/components/Salons/BookingSummary";
@@ -11,9 +11,13 @@ import { dhakaToday } from "@/components/Salons/salon-time";
 import { Button } from "@/components/ui/button";
 import { getSingleSalon } from "@/services/salon/getSingleSalon";
 import { getSlots } from "@/services/slots/slot-api";
+import { getMyBookingForSlot } from "@/services/appoinments/getMyBookingForSlot";
 import { getMyWallet } from "@/services/wallet/getMyWallet";
 import { getPublicSettings } from "@/services/settings/getPublicSettings";
 import { getUserRoles } from "@/services/get-roles/getUserRoles";
+import { quoteAppointment } from "@/services/appoinments/quoteAppointment";
+import { getMyRewards } from "@/services/referral/getMyRewards";
+import { getRewardSummary } from "@/services/referral/getRewardSummary";
 import { bookingPaymentsEnabled, resolveDepositMinor } from "@/lib/deposit";
 import type { ProviderId } from "@/lib/payment-providers";
 
@@ -145,7 +149,14 @@ const BookingPage = async ({
 
   // ---------------------------------------------------------- choosing
   if (!slotId) {
-    const [salonRes, settingsRes] = await Promise.all([getSingleSalon(id), getPublicSettings()]);
+    const [salonRes, settingsRes, rewardRes] = await Promise.all([
+      getSingleSalon(id),
+      getPublicSettings(),
+      // The teaser only: the review page asks the server for the real discount.
+      role === "CUSTOMER" ? getRewardSummary() : Promise.resolve(null),
+    ]);
+    const bestReward =
+      rewardRes?.success && rewardRes.data?.redemptionsOn ? rewardRes.data.best : null;
     const raw: any = salonRes?.data;
     if (!salonRes?.success || !raw) {
       return (
@@ -185,6 +196,7 @@ const BookingPage = async ({
         today={dhakaToday()}
         takesDeposit={takesDeposit}
         signedIn={Boolean(role)}
+        rewardTeaser={bestReward ? { percent: bestReward.percent, scope: bestReward.scope } : null}
         initial={{
           serviceId,
           staffId,
@@ -192,6 +204,7 @@ const BookingPage = async ({
           notes,
           step: one(query.step),
           mode: one(query.mode),
+          taken: one(query.taken) === "1",
         }}
       />
     );
@@ -245,7 +258,7 @@ const BookingPage = async ({
     (s: any) => s.id === slotId,
   );
 
-  if (!service || !counter || !slot) {
+  if (!service || !counter || !slotRes?.success) {
     return (
       <InvalidSelection
         salonId={id}
@@ -253,6 +266,31 @@ const BookingPage = async ({
         message="The service or time you chose isn't available anymore. Pick another time to continue."
         retryHref={chooseHref}
       />
+    );
+  }
+
+  // A time that is booked, held, past or closed is never put in front of the
+  // customer to confirm. Their own booking goes to its confirmation (a second
+  // tab, a reload, a double submit); anything else goes back to the times that
+  // are still free, with a line saying why.
+  if (!slot || slot.isBooked === true || slot.status !== "AVAILABLE") {
+    const mine = slot ? await getMyBookingForSlot(slotId) : undefined;
+    if (mine) {
+      redirect(
+        `/salons/${id}/book/confirmed?ref=${encodeURIComponent(mine.id)}`,
+        RedirectType.replace,
+      );
+    }
+    redirect(
+      bookingHref(id, {
+        service: serviceId,
+        staff: staffId,
+        date,
+        notes: notes || undefined,
+        step: "time",
+        taken: "1",
+      }),
+      RedirectType.replace,
     );
   }
 
@@ -283,6 +321,33 @@ const BookingPage = async ({
   );
 
   const wallet = walletRes?.success ? walletRes.data : undefined;
+
+  // What the reward takes off, from the server. A failed quote leaves the page
+  // at full price with no reward line; the booking re-checks either way.
+  const quoteBody = {
+    salonId: id,
+    serviceId,
+    counterId,
+    slotId,
+    ...(staffId ? { staffId } : {}),
+  };
+  const quoteRes = await quoteAppointment(quoteBody);
+  const quote = quoteRes.success && quoteRes.data ? quoteRes.data : null;
+  // A welcome reward needs a mobile number on the profile; the best-pick quote
+  // leaves such a reward out silently, so ask for it by id to find out why.
+  let phoneBlocked: { rewardId: string; message: string } | null = null;
+  if (quote && !quote.promo && quote.rewardOptions.length === 0) {
+    const mine = await getMyRewards("AVAILABLE");
+    const welcome = mine.success
+      ? (mine.data ?? []).find((r) => r.kind === "REFEREE_WELCOME" && r.scope !== "HOME")
+      : undefined;
+    if (welcome) {
+      const probe = await quoteAppointment({ ...quoteBody, rewardId: welcome.id });
+      if (!probe.success && probe.details?.reason === "PHONE_REQUIRED") {
+        phoneBlocked = { rewardId: welcome.id, message: probe.message };
+      }
+    }
+  }
 
   // "Pay ৳450 now" is offered when the platform switch and the salon's own
   // opt-in are both on; the API checks both again on booking.
@@ -329,11 +394,12 @@ const BookingPage = async ({
         date: slot.date,
         startTime: slot.startTime,
         endTime: slot.endTime,
-        isTaken: slot.isBooked === true || slot.status !== "AVAILABLE",
       }}
       notes={notes}
       depositMinor={depositMinor}
       prepayAllowed={prepayAllowed}
+      quote={quote}
+      phoneBlocked={phoneBlocked}
       wallet={{
         available: wallet?.availableMinor ?? 0,
         balance: wallet?.balanceMinor ?? 0,
